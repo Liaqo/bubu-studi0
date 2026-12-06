@@ -7,6 +7,8 @@ Keys are stored hashed (SHA-256). Activation tokens are HMAC-signed.
 Database: set DATABASE_URL (PostgreSQL connection string, e.g. from Neon or
 Supabase) for permanent online storage; without it, a local SQLite file
 (licenses.db) is used. Set LICENSE_SECRET to pin the token-signing secret.
+Online hosting: Render (python server.py) or Vercel serverless (api/index.py
+exports this module's `app`; DATABASE_URL is required there).
 """
 import os, sys, json, sqlite3, hashlib, hmac, secrets, string, time
 from datetime import datetime, timedelta
@@ -221,14 +223,16 @@ def err(msg, code=400):
     return JSONResponse({"error": msg}, status_code=code)
 
 # ------------------------------------------------------------ owner auth
-_sessions = {}
-
+# Owner sessions are HMAC-signed tokens (stateless), not an in-memory dict,
+# so they survive restarts and work on serverless hosts (Vercel) where
+# consecutive requests may land on different instances.
 def owner_row():
     return one("SELECT * FROM owner LIMIT 1")
 
 def require_owner(req):
-    tok = req.headers.get("x-owner-token", "")
-    return tok in _sessions
+    payload = verify_token(req.headers.get("x-owner-token", ""))
+    return bool(payload and payload.get("role") == "owner"
+                and payload.get("exp", "") > now())
 
 @app.get("/api/owner/status")
 def owner_status():
@@ -251,8 +255,8 @@ async def owner_login(req: Request):
     if not o or o["username"] != b.get("username") or \
             not hmac.compare_digest(pw_hash(b.get("password", ""), o["salt"]), o["pw_hash"]):
         return err("Wrong username or password", 401)
-    tok = secrets.token_hex(24)
-    _sessions[tok] = o["username"]
+    tok = sign_token({"role": "owner", "user": o["username"],
+                      "exp": (datetime.now() + timedelta(days=30)).strftime("%Y-%m-%d %H:%M:%S")})
     return {"token": tok}
 
 # ------------------------------------------------------------ admin
@@ -409,6 +413,18 @@ async def admin_settings(req: Request):
             ex("INSERT OR REPLACE INTO server_settings(key,value) VALUES(?,?)", (k, b[k]))
     return {"ok": True}
 
+def _img_dir():
+    """Support-report images: next to the app locally; /tmp on serverless
+    hosts (Vercel) where the app filesystem is read-only. Images stored in
+    /tmp do not persist across serverless restarts — text reports do."""
+    for d in (os.path.join(BASE, "support-images"), "/tmp/bubu-support-images"):
+        try:
+            os.makedirs(d, exist_ok=True)
+            return d
+        except OSError:
+            continue
+    return None
+
 @app.post("/support/report")
 async def support_report(req: Request):
     form = await req.form()
@@ -423,11 +439,14 @@ async def support_report(req: Request):
             return err("Image too large (max 5MB)")
         ext = os.path.splitext(f.filename)[1][:6] or ".jpg"
         name = f"report-{payload['lid']}-{int(time.time())}{ext}"
-        d = os.path.join(BASE, "support-images")
-        os.makedirs(d, exist_ok=True)
-        with open(os.path.join(d, name), "wb") as fh:
-            fh.write(data)
-        img_path = name
+        d = _img_dir()
+        if d:
+            try:
+                with open(os.path.join(d, name), "wb") as fh:
+                    fh.write(data)
+                img_path = name
+            except OSError:
+                img_path = ""  # report still saves; image is best-effort
     rid = ex("INSERT INTO reports(license_id,category,title,description,image_path,logs,app_version,os_info,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
              (payload["lid"], form.get("category", "Other"), form.get("title", ""),
               form.get("description", ""), img_path, form.get("logs", ""),
@@ -464,10 +483,12 @@ async def admin_report_update(rid: int, req: Request):
 @app.get("/support/image/{name}")
 def support_image(name: str, req: Request):
     from fastapi.responses import FileResponse
-    p = os.path.join(BASE, "support-images", os.path.basename(name))
-    if not os.path.exists(p):
-        return err("not found", 404)
-    return FileResponse(p)
+    base = os.path.basename(name)
+    for d in (os.path.join(BASE, "support-images"), "/tmp/bubu-support-images"):
+        p = os.path.join(d, base)
+        if os.path.exists(p):
+            return FileResponse(p)
+    return err("not found", 404)
 
 @app.get("/")
 def admin_page():

@@ -1,0 +1,1 @@
+{"$schema":"https://openapi.vercel.sh/vercel.json","functions":{"api/index.py":{"includeFiles":["server.py","admin.html"],"maxDuration":30}},"regions":["iad1"],"rewrites":[{"destination":"/api/index","source":"/(.*)"}]}
