@@ -1,0 +1,101 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Owner Panel — Bubu Studio</title>
+<style>
+body{background:#12100b;color:#f5eedd;font-family:Segoe UI,Arial;margin:0}
+.wrap{max-width:1100px;margin:auto;padding:24px}
+h1{color:#f5c518} .card{background:#1d1a12;border:1px solid #3a3320;border-radius:12px;padding:18px;margin:14px 0}
+input,select{background:#0d0b07;color:#fff;border:1px solid #554a2a;border-radius:8px;padding:9px;margin:4px}
+button{background:#f5c518;color:#111;border:0;border-radius:8px;padding:9px 16px;font-weight:700;cursor:pointer;margin:3px}
+button.alt{background:#3a3320;color:#f5eedd} button.danger{background:#b3261e;color:#fff}
+table{width:100%;border-collapse:collapse} td,th{padding:8px;border-bottom:1px solid #332c1a;text-align:left;font-size:14px}
+.badge{padding:2px 10px;border-radius:20px;font-size:12px} .active{background:#14532d} .blocked{background:#7f1d1d} .expired{background:#713f12}
+.stat{display:inline-block;margin-right:28px} .stat b{font-size:28px;color:#f5c518;display:block}
+.hidden{display:none} code{background:#000;padding:3px 8px;border-radius:6px}
+</style></head><body><div class="wrap">
+<h1>Owner Panel — Bubu Studio by Ijaz Ahmed</h1>
+<div id="auth" class="card">
+  <h3 id="authTitle">Owner sign-in</h3>
+  <input id="u" placeholder="Username"><input id="p" type="password" placeholder="Password">
+  <button id="authBtn">Sign in</button><p id="authMsg"></p>
+</div>
+<div id="panel" class="hidden">
+  <div class="card"><h3>Dashboard</h3><div id="dash"></div><div id="recent"></div></div>
+  <div class="card"><h3>Generate license keys</h3>
+    Name <input id="gname" placeholder="Customer name"> Email <input id="gemail" placeholder="email">
+    Plan <select id="gplan"><option value="trial">Trial 7 days</option><option value="monthly">Monthly</option>
+    <option value="yearly">Yearly</option><option value="pro" selected>Pro (30 days)</option><option value="lifetime">Lifetime</option></select>
+    Devices <input id="gdev" type="number" value="1" style="width:60px">
+    Count <input id="gcount" type="number" value="1" style="width:60px">
+    <button id="genBtn">Generate</button><div id="genOut"></div></div>
+  <div class="card"><h3>Users</h3><table><thead><tr><th>Name / Email</th><th>Key</th><th>Plan</th><th>Status</th>
+    <th>Devices</th><th>Videos</th><th>First / Last seen</th><th>Expires</th><th>Actions</th></tr></thead>
+    <tbody id="users"></tbody></table></div>
+  <div class="card"><h3>Support inbox</h3><div id="reports"></div></div>
+  <div class="card"><h3>Contact settings (shown in every customer's app)</h3>
+    WhatsApp number <input id="setWa" placeholder="+923001234567">
+    Telegram username <input id="setTg" placeholder="YourUsername">
+    <button id="setSave">Save contact settings</button></div>
+</div></div>
+<script>
+let tok=localStorage.getItem('ownerTok')||'';
+const $=id=>document.getElementById(id);
+async function api(path,opt={}){opt.headers={...(opt.headers||{}),'x-owner-token':tok,'Content-Type':'application/json'};
+  const r=await fetch(path,opt);const d=await r.json();if(!r.ok)throw new Error(d.error||'error');return d;}
+async function boot(){
+  const s=await (await fetch('/api/owner/status')).json();
+  if(!s.setup_done){$('authTitle').textContent='First run — create owner account';$('authBtn').textContent='Create owner account';}
+  if(tok){try{await load();}catch(e){}}
+}
+$('authBtn').onclick=async()=>{
+  const s=await (await fetch('/api/owner/status')).json();
+  try{
+    if(!s.setup_done){await api('/api/owner/setup',{method:'POST',body:JSON.stringify({username:$('u').value,password:$('p').value})});}
+    const d=await api('/api/owner/login',{method:'POST',body:JSON.stringify({username:$('u').value,password:$('p').value})});
+    tok=d.token;localStorage.setItem('ownerTok',tok);await load();
+  }catch(e){$('authMsg').textContent=e.message;}
+};
+async function loadReports(){
+  const rs=await api('/api/admin/reports');
+  $('reports').innerHTML=rs.length?rs.map(r=>`<div style="border:1px solid #332c1a;border-radius:10px;padding:12px;margin:8px 0">
+   <b>#${r.id} ${r.title}</b> <span class="badge ${r.status==='New'?'blocked':'active'}">${r.status}</span>
+   <div class="small">${r.category} · ${r.name||''} ${r.email||''} · key ••••${r.key_hint} · ${r.created_at} · App ${r.app_version} · ${r.os_info}</div>
+   <p>${r.description}</p>
+   ${r.image_path?`<img src="/support/image/${r.image_path}" style="max-width:340px;border-radius:8px">`:''}
+   ${r.logs?`<details><summary>App logs</summary><pre style="white-space:pre-wrap">${r.logs.slice(0,3000)}</pre></details>`:''}
+   <div><select id="rs-${r.id}"><option ${r.status==='New'?'selected':''}>New</option><option ${r.status==='Seen'?'selected':''}>Seen</option>
+   <option ${r.status==='Replied'?'selected':''}>Replied</option><option ${r.status==='Closed'?'selected':''}>Closed</option></select>
+   <input id="rr-${r.id}" placeholder="Reply to user…" value="${(r.reply||'').replace(/"/g,'&quot;')}" style="width:45%">
+   <button onclick="saveReport(${r.id})">Save</button>
+   <button class="danger" onclick="if(confirm('Delete report?'))delReport(${r.id})">Delete</button></div></div>`).join('')
+   :'<p class="small">No reports yet.</p>';
+}
+async function saveReport(id){await api('/api/admin/report/'+id,{method:'POST',body:JSON.stringify({status:$('rs-'+id).value,reply:$('rr-'+id).value})});loadReports();}
+async function delReport(id){await api('/api/admin/report/'+id,{method:'POST',body:JSON.stringify({delete:true})});loadReports();}
+$('setSave').onclick=async()=>{await api('/api/admin/settings',{method:'POST',body:JSON.stringify({whatsapp:$('setWa').value,telegram:$('setTg').value})});alert('Saved — customers see it instantly.');};
+async function load(){
+  $('auth').classList.add('hidden');$('panel').classList.remove('hidden');
+  const d=await api('/api/admin/dashboard');
+  $('dash').innerHTML=`<span class="stat"><b>${d.total_users}</b>Total users</span><span class="stat"><b>${d.active}</b>Active</span>
+   <span class="stat"><b>${d.blocked}</b>Blocked</span><span class="stat"><b>${d.videos_produced}</b>Videos produced</span>`;
+  $('recent').innerHTML='<h4>Recent activations</h4>'+d.recent_activations.map(a=>`<div>${a.ts} — key ••••${a.key_hint} ${a.note}</div>`).join('');
+  const users=await api('/api/admin/users');
+  $('users').innerHTML=users.map(u=>`<tr><td>${u.name||'-'}<br>${u.email||''}</td><td>••••${u.key_hint}</td>
+   <td>${u.plan}</td><td><span class="badge ${u.status}">${u.status}</span></td><td>${u.devices.length}/${u.max_devices}</td>
+   <td>${u.videos_made}</td><td>${u.first_seen||'-'}<br>${u.last_seen||'-'}</td><td>${u.expires_at||'Never'}</td>
+   <td>${u.status==='blocked'?`<button class="alt" onclick="act(${u.id},'unblock')">Unblock</button>`:`<button class="danger" onclick="act(${u.id},'block')">Block</button>`}
+   <button class="alt" onclick="act(${u.id},'reset-devices')">Reset devices</button>
+   <button class="alt" onclick="extendU(${u.id})">Extend</button>
+   <button class="alt" onclick="planU(${u.id})">Plan</button>
+   <button class="danger" onclick="if(confirm('Remove this license forever?'))act(${u.id},'remove')">Remove</button></td></tr>`).join('');
+  loadReports();
+}
+async function act(id,a){await api(`/api/admin/user/${id}/${a}`,{method:'POST',body:'{}'});load();}
+async function extendU(id){const d=prompt('Add how many days?','30');if(d)await api(`/api/admin/user/${id}/extend`,{method:'POST',body:JSON.stringify({days:+d})});load();}
+async function planU(id){const p=prompt('Plan: trial / monthly / yearly / pro / lifetime','pro');if(p)await api(`/api/admin/user/${id}/plan`,{method:'POST',body:JSON.stringify({plan:p})});load();}
+$('genBtn').onclick=async()=>{
+  const d=await api('/api/admin/generate',{method:'POST',body:JSON.stringify({name:$('gname').value,email:$('gemail').value,
+    plan:$('gplan').value,max_devices:+$('gdev').value,count:+$('gcount').value})});
+  $('genOut').innerHTML='<h4>New keys (copy now — shown once):</h4>'+d.keys.map(k=>`<div><code>${k}</code></div>`).join('');
+  load();
+};
+boot();
+</script></body></html>

@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: bubu-license-server
+    env: python
+    buildCommand: pip install -r requirements.txt
+    startCommand: LICENSE_PORT=$PORT python server.py
+    plan: free
+    envVars:
+      # Neon/Supabase PostgreSQL connection string. Without it the server
+      # falls back to a local SQLite file, which Render wipes on restart.
+      - key: DATABASE_URL
+        sync: false
+      # Pins the token-signing secret across restarts (auto-generated once).
+      - key: LICENSE_SECRET
+        generateValue: true
