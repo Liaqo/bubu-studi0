@@ -73,7 +73,8 @@ DDL_SQLITE = [
       videos_made INTEGER DEFAULT 0)""",
     """CREATE TABLE IF NOT EXISTS devices(
       id INTEGER PRIMARY KEY AUTOINCREMENT, license_id INTEGER,
-      fingerprint TEXT, bound_at TEXT, last_seen TEXT)""",
+      fingerprint TEXT, bound_at TEXT, last_seen TEXT,
+      app TEXT DEFAULT 'studio')""",
     "CREATE TABLE IF NOT EXISTS attempts(ip TEXT, ts REAL)",
     """CREATE TABLE IF NOT EXISTS activations(
       id INTEGER PRIMARY KEY AUTOINCREMENT, license_id INTEGER, ts TEXT, note TEXT)""",
@@ -95,7 +96,8 @@ DDL_PG = [
       videos_made INTEGER DEFAULT 0)""",
     """CREATE TABLE IF NOT EXISTS devices(
       id SERIAL PRIMARY KEY, license_id INTEGER,
-      fingerprint TEXT, bound_at TEXT, last_seen TEXT)""",
+      fingerprint TEXT, bound_at TEXT, last_seen TEXT,
+      app TEXT DEFAULT 'studio')""",
     "CREATE TABLE IF NOT EXISTS attempts(ip TEXT, ts DOUBLE PRECISION)",
     """CREATE TABLE IF NOT EXISTS activations(
       id SERIAL PRIMARY KEY, license_id INTEGER, ts TEXT, note TEXT)""",
@@ -112,6 +114,16 @@ def init():
         for stmt in (DDL_PG if USE_PG else DDL_SQLITE):
             c.execute(stmt)
         c.commit()
+    # Migration: devices.app (one key unlocks Bubu Studio + Bubu2 on the
+    # same PC; the device limit is counted per app). Existing rows are
+    # Bubu Studio devices, hence DEFAULT 'studio'.
+    if USE_PG:
+        q("ALTER TABLE devices ADD COLUMN IF NOT EXISTS app TEXT DEFAULT 'studio'")
+    else:
+        try:
+            q("ALTER TABLE devices ADD COLUMN app TEXT DEFAULT 'studio'")
+        except Exception:
+            pass  # column already exists
     print("License server database:", "PostgreSQL (DATABASE_URL)" if USE_PG else "SQLite (licenses.db)")
 
 def q(sql, args=()):
@@ -279,7 +291,7 @@ def users(req: Request):
     rows = q("SELECT * FROM licenses ORDER BY id DESC")
     for r in rows:
         r.pop("key_hash", None)
-        r["devices"] = q("SELECT fingerprint,bound_at,last_seen FROM devices WHERE license_id=?", (r["id"],))
+        r["devices"] = q("SELECT fingerprint,bound_at,last_seen,app FROM devices WHERE license_id=?", (r["id"],))
         if r["expires_at"] and r["expires_at"] < now() and r["status"] == "active":
             r["status"] = "expired"
     return rows
@@ -353,16 +365,22 @@ async def activate(req: Request):
         return err({"not_found": "License key not found", "blocked": "Your license was blocked by the owner. Contact the owner.",
                     "expired": "Your license has expired. Contact the owner."}[st], 403)
     fp = b.get("fingerprint", "")
-    dev = one("SELECT * FROM devices WHERE license_id=? AND fingerprint=?", (lic["id"], fp))
+    # One key unlocks every app (Bubu Studio + Bubu2); the device limit
+    # is counted per app, so the same PC can use both apps with one key.
+    app_name = str(b.get("app") or "studio").strip() or "studio"
+    dev = one("SELECT * FROM devices WHERE license_id=? AND fingerprint=? AND app=?",
+              (lic["id"], fp, app_name))
     if not dev:
-        count = one("SELECT COUNT(*) c FROM devices WHERE license_id=?", (lic["id"],))["c"]
+        count = one("SELECT COUNT(*) c FROM devices WHERE license_id=? AND app=?",
+                    (lic["id"], app_name))["c"]
         if count >= lic["max_devices"]:
             return err("This key is already used on another device. Ask the owner to reset devices.", 403)
-        ex("INSERT INTO devices(license_id,fingerprint,bound_at,last_seen) VALUES(?,?,?,?)",
-           (lic["id"], fp, now(), now()))
+        ex("INSERT INTO devices(license_id,fingerprint,bound_at,last_seen,app) VALUES(?,?,?,?,?)",
+           (lic["id"], fp, now(), now(), app_name))
     ex("UPDATE licenses SET first_seen=COALESCE(first_seen,?), last_seen=? WHERE id=?", (now(), now(), lic["id"]))
-    ex("INSERT INTO activations(license_id,ts,note) VALUES(?,?,?)", (lic["id"], now(), "activated"))
-    token = sign_token({"lid": lic["id"], "fp": fp, "plan": lic["plan"],
+    ex("INSERT INTO activations(license_id,ts,note) VALUES(?,?,?)",
+       (lic["id"], now(), "activated" if app_name == "studio" else f"activated:{app_name}"))
+    token = sign_token({"lid": lic["id"], "fp": fp, "plan": lic["plan"], "app": app_name,
                         "exp": lic["expires_at"], "iat": now()})
     return {"token": token, "plan": lic["plan"], "expires_at": lic["expires_at"]}
 
@@ -379,8 +397,9 @@ async def validate(req: Request):
                     "blocked": "Your license was blocked by the owner. Contact the owner.",
                     "expired": "Your license has expired. Contact the owner."}[st], 403)
     ex("UPDATE licenses SET last_seen=? WHERE id=?", (now(), lic["id"]))
-    ex("UPDATE devices SET last_seen=? WHERE license_id=? AND fingerprint=?",
-       (now(), lic["id"], payload["fp"]))
+    app_name = payload.get("app") or str(b.get("app") or "studio").strip() or "studio"
+    ex("UPDATE devices SET last_seen=? WHERE license_id=? AND fingerprint=? AND app=?",
+       (now(), lic["id"], payload["fp"], app_name))
     return {"ok": True, "plan": lic["plan"], "expires_at": lic["expires_at"]}
 
 @app.post("/heartbeat")
